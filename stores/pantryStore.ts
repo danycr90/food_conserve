@@ -56,6 +56,25 @@ export const filterByDaysUntil = (
 export const fractionalUseAmount = (item: GroceryItem, denom: number): number =>
   item.remainingQuantity / denom;
 
+// Edit-form validation for the quantity fields: remaining must be a finite
+// number within [0, original], and original must be a positive finite
+// number. Returns an error message, or null when the pair is valid.
+export const validateItemQuantities = (
+  originalQuantity: number,
+  remainingQuantity: number,
+): string | null => {
+  if (!Number.isFinite(originalQuantity) || originalQuantity <= 0) {
+    return 'Original quantity must be greater than 0.';
+  }
+  if (!Number.isFinite(remainingQuantity) || remainingQuantity < 0) {
+    return 'Remaining quantity cannot be negative.';
+  }
+  if (remainingQuantity > originalQuantity) {
+    return 'Remaining quantity cannot be more than the original quantity.';
+  }
+  return null;
+};
+
 const moveEventType = (to: StorageLocation): StorageEventType =>
   to === 'freezer' ? 'moved_to_freezer' : to === 'fridge' ? 'moved_to_fridge' : 'moved_to_pantry';
 
@@ -261,6 +280,11 @@ type PantryState = {
   removeItem: (id: string) => void;
   moveItem: (id: string, to: StorageLocation) => void;
   consumeItem: (id: string, used: number) => void;
+  // Undoes a partial "used" disposition event: restores the consumed
+  // quantity to the item and deletes the event. Only applies to events
+  // whose item is still in the pantry — a full disposal is undone via
+  // recallItem instead. 'wasted' events are never undone this way.
+  undoConsume: (eventId: string) => void;
   // wasteMethod is only meaningful when disposition is 'wasted'; defaults to
   // 'trash' when omitted. Passing it with disposition: 'used' is harmless —
   // buildDispositionEvent only reads it in the 'wasted' branch.
@@ -440,6 +464,30 @@ export const usePantryStore = create<PantryState>()(
               i.id === id ? { ...i, remainingQuantity: Math.max(0, i.remainingQuantity - used) } : i,
             ),
             dispositionLog: [...state.dispositionLog, event],
+          };
+        }),
+
+      undoConsume: (eventId) =>
+        set((state) => {
+          const event = state.dispositionLog.find((e) => e.id === eventId);
+          if (!event || event.disposition !== 'used') return state;
+          const item = state.items.find((i) => i.id === event.itemId);
+          if (!item) return state;
+          return {
+            items: state.items.map((i) =>
+              i.id === item.id
+                ? {
+                    ...i,
+                    // Clamped to originalQuantity: the user may have lowered
+                    // it in Edit Details after the use was recorded.
+                    remainingQuantity: Math.min(
+                      i.originalQuantity,
+                      i.remainingQuantity + event.quantity,
+                    ),
+                  }
+                : i,
+            ),
+            dispositionLog: state.dispositionLog.filter((e) => e.id !== eventId),
           };
         }),
 
@@ -652,6 +700,13 @@ export const useUpdateItem = () => usePantryStore((s) => s.updateItem);
 export const useRemoveItem = () => usePantryStore((s) => s.removeItem);
 
 export const useConsumeItem = () => usePantryStore((s) => s.consumeItem);
+
+export const useUndoConsume = () => usePantryStore((s) => s.undoConsume);
+
+// Single-item lookup for detail/edit screens. Returns undefined when the
+// item is gone (fully disposed) or the id is unknown.
+export const useItem = (id: string | undefined) =>
+  usePantryStore((s) => (id ? s.items.find((i) => i.id === id) : undefined));
 
 export const useDisposeItem = () => usePantryStore((s) => s.disposeItem);
 

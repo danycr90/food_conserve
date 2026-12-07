@@ -20,6 +20,7 @@ import { CameraView, Camera } from 'expo-camera';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { useRouter, useIsFocused } from 'expo-router';
 import { COLORS } from '../../constants/theme';
+import { UNIT_OPTIONS } from '../../constants/units';
 import {
   ExpirationDateType,
   StorageLocation,
@@ -190,7 +191,6 @@ const CATEGORY_OPTIONS: { value: ItemCategory; label: string }[] = [
 ];
 
 const LOCATION_OPTIONS: StorageLocation[] = ['fridge', 'freezer', 'pantry'];
-const UNIT_OPTIONS = ['lbs', 'oz', 'kg', 'units', 'ml', 'cups'];
 
 function Corner({ style }: { style: object }) {
   return <View style={[styles.corner, style]} />;

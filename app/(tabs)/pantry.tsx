@@ -9,14 +9,16 @@ import {
 } from 'react-native';
 import { useState, useEffect } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS } from '../../constants/theme';
-import { GroceryItem, ItemCategory, GroupedPantryItems, RecallableItem, WasteMethod } from '../../types/grocery';
+import { GroceryItem, ItemCategory, GroupedPantryItems, RecallableItem, DispositionEvent, WasteMethod } from '../../types/grocery';
 import {
   useAllItems,
   useUpdateItem,
   useConsumeItem,
+  useUndoConsume,
+  useDispositionLog,
   useDisposeItem,
   useMoveItem,
   useRecallableItems,
@@ -221,6 +223,25 @@ function RecallRow({ entry, onRecall }: { entry: RecallableItem; onRecall: () =>
   );
 }
 
+// One partial "used" event: a use that left the item in the pantry (unlike a
+// full disposal, which is undone via Recall). Undo restores the consumed
+// quantity and deletes the event.
+function PartialUseRow({ event, onUndo }: { event: DispositionEvent; onUndo: () => void }) {
+  return (
+    <View style={styles.recallRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.recallName}>{event.itemName}</Text>
+        <Text style={styles.recallMeta}>
+          Used {event.quantity} {event.unitOfMeasure} · {relativeDays(event.date)}
+        </Text>
+      </View>
+      <TouchableOpacity style={styles.undoButton} onPress={onUndo} activeOpacity={0.7}>
+        <Text style={styles.undoButtonText}>Undo</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
+
 const VALID_CATEGORIES = new Set<ItemCategory>([
   'protein', 'produce', 'dairy', 'grains',
   'condiments', 'beverages', 'frozen', 'snacks', 'other',
@@ -239,6 +260,7 @@ const WASTE_METHOD_OPTIONS: { value: WasteMethod; label: string }[] = [
 
 export default function PantryScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const params = useLocalSearchParams<{ expand?: string }>();
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedCategory, setExpandedCategory] = useState<ItemCategory | null>('protein');
@@ -251,6 +273,8 @@ export default function PantryScreen() {
   const items = useAllItems();
   const updateItem = useUpdateItem();
   const consumeItem = useConsumeItem();
+  const undoConsume = useUndoConsume();
+  const dispositionLog = useDispositionLog();
   const disposeItem = useDisposeItem();
   const moveItem = useMoveItem();
   const recallableItems = useRecallableItems();
@@ -258,8 +282,19 @@ export default function PantryScreen() {
   const sortedRecallable = [...recallableItems].sort(
     (a, b) => b.disposedAt.getTime() - a.disposedAt.getTime(),
   );
+  // Partial "used" events whose item is still in the pantry — full
+  // disposals are undone via Recall instead, and 'wasted' events are
+  // never undoable.
+  const partialUses = [...dispositionLog]
+    .filter(
+      (e) => e.disposition === 'used' && items.some((i) => i.id === e.itemId),
+    )
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
   const groups = groupAndFilterItems(items, searchQuery);
   const selectedItem = selectedItemId ? items.find((i) => i.id === selectedItemId) ?? null : null;
+  const selectedItemUses = selectedItem
+    ? partialUses.filter((e) => e.itemId === selectedItem.id)
+    : [];
 
   const closeSheet = () => {
     setSelectedItemId(null);
@@ -386,16 +421,30 @@ export default function PantryScreen() {
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
         >
-          {sortedRecallable.length === 0 ? (
+          {sortedRecallable.length === 0 && partialUses.length === 0 ? (
             <Text style={styles.recallEmpty}>No recently used items.</Text>
           ) : (
-            sortedRecallable.map((entry) => (
-              <RecallRow
-                key={entry.item.id}
-                entry={entry}
-                onRecall={() => recallItem(entry.item.id)}
-              />
-            ))
+            <>
+              {sortedRecallable.map((entry) => (
+                <RecallRow
+                  key={entry.item.id}
+                  entry={entry}
+                  onRecall={() => recallItem(entry.item.id)}
+                />
+              ))}
+              {partialUses.length > 0 && (
+                <>
+                  <Text style={styles.recallSectionLabel}>Partial uses</Text>
+                  {partialUses.map((event) => (
+                    <PartialUseRow
+                      key={event.id}
+                      event={event}
+                      onUndo={() => undoConsume(event.id)}
+                    />
+                  ))}
+                </>
+              )}
+            </>
           )}
         </ScrollView>
       )}
@@ -472,6 +521,15 @@ export default function PantryScreen() {
                 : `${formatQuantity(selectedItem.remainingQuantity)} of ${selectedItem.originalQuantity} ${selectedItem.unitOfMeasure} remaining`}
             </Text>
 
+            <TouchableOpacity
+              style={styles.editDetailsButton}
+              onPress={() => router.push(`/item/${selectedItem.id}`)}
+              activeOpacity={0.7}
+            >
+              <Ionicons name="create-outline" size={16} color={COLORS.primaryGreen} />
+              <Text style={styles.editDetailsButtonText}>Edit details</Text>
+            </TouchableOpacity>
+
             <Text style={styles.detailSectionLabel}>Mark as used</Text>
             <View style={styles.presetRow}>
               <TouchableOpacity style={styles.presetButton} onPress={useAll} activeOpacity={0.7}>
@@ -504,6 +562,19 @@ export default function PantryScreen() {
                 <Text style={styles.applyCustomText}>Apply</Text>
               </TouchableOpacity>
             </View>
+
+            {selectedItemUses.length > 0 && (
+              <>
+                <Text style={styles.detailSectionLabel}>Used from this item</Text>
+                {selectedItemUses.map((event) => (
+                  <PartialUseRow
+                    key={event.id}
+                    event={event}
+                    onUndo={() => undoConsume(event.id)}
+                  />
+                ))}
+              </>
+            )}
 
             {selectedItem.isFreezable && selectedItem.storageLocation !== 'freezer' && (
               <TouchableOpacity
@@ -683,6 +754,28 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
   },
+  undoButton: {
+    backgroundColor: COLORS.statCardBg,
+    borderWidth: 0.5,
+    borderColor: COLORS.primaryGreen,
+    borderRadius: 7,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  undoButtonText: {
+    color: COLORS.primaryGreen,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  recallSectionLabel: {
+    fontSize: 11,
+    fontWeight: '500',
+    color: COLORS.textSecondary,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginTop: 10,
+    marginBottom: 6,
+  },
   recallEmpty: {
     fontSize: 12,
     color: COLORS.textSecondary,
@@ -809,6 +902,23 @@ const styles = StyleSheet.create({
     color: COLORS.textSecondary,
     marginTop: 2,
     marginBottom: 12,
+  },
+  editDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    backgroundColor: COLORS.statCardBg,
+    borderWidth: 0.5,
+    borderColor: COLORS.primaryGreen,
+    borderRadius: 8,
+    paddingVertical: 10,
+    marginBottom: 4,
+  },
+  editDetailsButtonText: {
+    color: COLORS.primaryGreen,
+    fontSize: 13,
+    fontWeight: '500',
   },
   detailSectionLabel: {
     fontSize: 11,

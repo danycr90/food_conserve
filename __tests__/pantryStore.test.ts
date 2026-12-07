@@ -12,6 +12,7 @@ import {
   usePantryStore,
   pendingPeriodCheckpoints,
   streakBrokenBy,
+  validateItemQuantities,
 } from '../stores/pantryStore';
 
 const NOW = new Date('2026-05-09T12:00:00Z');
@@ -842,5 +843,107 @@ describe('migratePantryStore', () => {
     expect(revived.date).toBeInstanceOf(Date);
     expect(revived.originalQuantity).toBe(2);
     expect(revived.disposition).toBe('wasted');
+  });
+});
+
+describe('store actions: undoConsume', () => {
+  beforeEach(() => {
+    usePantryStore.setState({
+      items: [
+        { ...makeItem('a', 5), originalQuantity: 10, remainingQuantity: 10 },
+        { ...makeItem('b', 3), originalQuantity: 4, remainingQuantity: 4 },
+      ],
+      dispositionLog: [],
+      recallableItems: [],
+    });
+  });
+
+  it('restores the consumed quantity and deletes the event', () => {
+    const store = usePantryStore.getState();
+    store.consumeItem('a', 3);
+    const eventId = usePantryStore.getState().dispositionLog[0].id;
+    usePantryStore.getState().undoConsume(eventId);
+    const state = usePantryStore.getState();
+    expect(state.items.find((i) => i.id === 'a')?.remainingQuantity).toBe(10);
+    expect(state.dispositionLog).toHaveLength(0);
+  });
+
+  it('only undoes the named event, leaving other events and items alone', () => {
+    const store = usePantryStore.getState();
+    store.consumeItem('a', 3);
+    store.consumeItem('b', 1);
+    const firstEventId = usePantryStore.getState().dispositionLog[0].id;
+    usePantryStore.getState().undoConsume(firstEventId);
+    const state = usePantryStore.getState();
+    expect(state.items.find((i) => i.id === 'a')?.remainingQuantity).toBe(10);
+    expect(state.items.find((i) => i.id === 'b')?.remainingQuantity).toBe(3);
+    expect(state.dispositionLog).toHaveLength(1);
+    expect(state.dispositionLog[0].itemId).toBe('b');
+  });
+
+  it('is a no-op for an unknown event id', () => {
+    usePantryStore.getState().consumeItem('a', 3);
+    usePantryStore.getState().undoConsume('evt-does-not-exist');
+    const state = usePantryStore.getState();
+    expect(state.items.find((i) => i.id === 'a')?.remainingQuantity).toBe(7);
+    expect(state.dispositionLog).toHaveLength(1);
+  });
+
+  it('is a no-op for a wasted event', () => {
+    usePantryStore.getState().disposeItem('b', 'wasted');
+    const state = usePantryStore.getState();
+    expect(state.dispositionLog).toHaveLength(1);
+    usePantryStore.getState().undoConsume(state.dispositionLog[0].id);
+    // The waste event stays logged and the item stays gone.
+    expect(usePantryStore.getState().dispositionLog).toHaveLength(1);
+    expect(usePantryStore.getState().items.map((i) => i.id)).not.toContain('b');
+  });
+
+  it('is a no-op for a full-dispose used event — that is Recall, not undo', () => {
+    usePantryStore.getState().disposeItem('b', 'used');
+    const state = usePantryStore.getState();
+    expect(state.recallableItems).toHaveLength(1);
+    usePantryStore.getState().undoConsume(state.dispositionLog[0].id);
+    const after = usePantryStore.getState();
+    expect(after.dispositionLog).toHaveLength(1);
+    expect(after.recallableItems).toHaveLength(1);
+    expect(after.items.map((i) => i.id)).not.toContain('b');
+  });
+
+  it('clamps the restored quantity to the original quantity', () => {
+    const store = usePantryStore.getState();
+    store.consumeItem('a', 4);
+    // The user lowers the original quantity in Edit Details afterwards.
+    store.updateItem('a', { originalQuantity: 8 });
+    const eventId = usePantryStore.getState().dispositionLog[0].id;
+    usePantryStore.getState().undoConsume(eventId);
+    expect(usePantryStore.getState().items.find((i) => i.id === 'a')?.remainingQuantity).toBe(8);
+  });
+});
+
+describe('validateItemQuantities', () => {
+  it('returns null for a valid pair', () => {
+    expect(validateItemQuantities(24, 4)).toBeNull();
+    expect(validateItemQuantities(1, 0)).toBeNull();
+    expect(validateItemQuantities(2.5, 2.5)).toBeNull();
+  });
+
+  it('rejects remaining greater than original', () => {
+    expect(validateItemQuantities(4, 5)).toMatch(/more than the original/i);
+  });
+
+  it('rejects a negative remaining quantity', () => {
+    expect(validateItemQuantities(4, -1)).toMatch(/negative/i);
+  });
+
+  it('rejects a non-positive original quantity', () => {
+    expect(validateItemQuantities(0, 0)).toMatch(/greater than 0/i);
+    expect(validateItemQuantities(-2, 0)).toMatch(/greater than 0/i);
+  });
+
+  it('rejects non-finite quantities', () => {
+    expect(validateItemQuantities(NaN, 1)).not.toBeNull();
+    expect(validateItemQuantities(4, NaN)).not.toBeNull();
+    expect(validateItemQuantities(4, Infinity)).not.toBeNull();
   });
 });
